@@ -103,7 +103,6 @@ export class UserService {
   findAll() {
     return `This action returns all user`;
   }
-
   async findOne(username: string): Promise<User> {
     const user = await this.userRepository.findOneBy({ userName: username });
     if (!user) {
@@ -115,6 +114,15 @@ export class UserService {
       });
     }
     return user;
+  }
+
+  // 登录查询需要额外读取密码哈希
+  async findForAuthentication(username: string): Promise<User | null> {
+    return this.userRepository
+      .createQueryBuilder('user')
+      .addSelect('user.password')
+      .where('user.userName = :username', { username })
+      .getOne();
   }
 
   update(id: number, updateUserDto: UpdateUserDto) {
