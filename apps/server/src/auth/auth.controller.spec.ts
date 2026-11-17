@@ -31,7 +31,11 @@ describe('AuthController', () => {
   });
 
   it('signs in a registered user through the configured module without exposing the password', async () => {
-    const credentials = { username: 'reviewUser', password: 'Review1!' };
+    const credentials = {
+      username: 'reviewUser',
+      password: 'Review1!',
+      code: 'aB9x',
+    };
     const registration = await userService.createUser({
       userName: credentials.username,
       password: credentials.password,
@@ -42,7 +46,8 @@ describe('AuthController', () => {
       }),
     );
 
-    const result = await controller.signIn(credentials);
+    const session = { code: credentials.code };
+    const result = await controller.signIn(credentials, session);
 
     expect(result).toEqual({
       status: HttpStatus.OK,

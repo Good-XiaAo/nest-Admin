@@ -1,4 +1,9 @@
-import { Injectable, UnauthorizedException, HttpStatus } from '@nestjs/common';
+import {
+  Injectable,
+  UnauthorizedException,
+  HttpStatus,
+  Body,
+} from '@nestjs/common';
 import { verify } from 'argon2';
 import { UserService, type PublicUser } from '../user/user.service';
 import { JwtService } from '@nestjs/jwt';
@@ -14,7 +19,12 @@ export class AuthService {
     private readonly userService: UserService,
     private readonly jwtService: JwtService,
   ) {}
-  async signIn(username: string, pass: string): Promise<LoginAuthResponse> {
+  async signIn(
+    username: string,
+    pass: string,
+    code: string,
+    sessionCode: unknown,
+  ): Promise<LoginAuthResponse> {
     const user = await this.userService.findForAuthentication(username);
 
     if (!user) {
@@ -24,6 +34,14 @@ export class AuthService {
     if (!(await verify(password, pass))) {
       throw new UnauthorizedException('密码错误');
     }
+    if (
+      typeof sessionCode !== 'string' ||
+      !sessionCode ||
+      sessionCode.toLocaleLowerCase() !== code.toLocaleLowerCase()
+    ) {
+      throw new UnauthorizedException('验证码错误');
+    }
+
     return {
       status: HttpStatus.OK,
       message: '登录成功',
