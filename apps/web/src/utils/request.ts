@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { useAuthStore } from '@/stores/auth'
 
 /**
  * 统一请求实例。
@@ -12,13 +13,58 @@ const request = axios.create({
   withCredentials: true,
 })
 
-// 统一收敛错误提示，业务层只处理成功分支
+const normalizeMessage = (value: unknown): string | undefined => {
+  if (typeof value === 'string') return value.trim() || undefined
+  if (Array.isArray(value)) {
+    return value.filter((item): item is string => typeof item === 'string').join('；') || undefined
+  }
+}
+
+export const getErrorMessage = async (error: unknown): Promise<string> => {
+  if (!axios.isAxiosError<unknown>(error)) {
+    return error instanceof Error ? error.message : '请求失败，请稍后重试'
+  }
+
+  let data: unknown = error.response?.data
+  if (data instanceof Blob) {
+    try {
+      data = JSON.parse(await data.text()) as unknown
+    } catch {
+      data = null
+    }
+  }
+  if (typeof data === 'object' && data !== null && 'message' in data) {
+    const message = normalizeMessage(data.message)
+    if (message) return message
+  }
+  if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
+    return '请求超时，请稍后重试'
+  }
+  if (!error.response) return '网络异常，请检查连接后重试'
+  if (error.response.status === 401) return '登录已失效，请重新登录'
+  return '请求失败，请稍后重试'
+}
+
+request.interceptors.request.use((config) => {
+  const auth = useAuthStore()
+  if (auth.checkSession() && config.url !== '/auth/login' && config.url !== '/user/code') {
+    config.headers.set('Authorization', `Bearer ${auth.token}`)
+  }
+  return config
+})
+
 request.interceptors.response.use(
   (response) => response,
-  (error) => {
-    const message =
-      error?.response?.data?.message ?? error?.message ?? '请求失败，请稍后重试'
-    ElMessage.error(message)
+  async (error: unknown) => {
+    if (axios.isCancel(error)) return Promise.reject(error)
+    if (axios.isAxiosError(error) && error.response?.status === 401) {
+      const auth = useAuthStore()
+      // 旧请求的 401 不应清除用户随后重新登录获得的新令牌。
+      if (auth.token && error.config?.headers.get('Authorization') === `Bearer ${auth.token}`) {
+        auth.clearSession()
+      }
+    }
+    ElMessage.error(await getErrorMessage(error))
     return Promise.reject(error)
   },
 )

@@ -6,11 +6,13 @@ import {
   Body,
   Get,
   UseGuards,
-  Session,
+  Req,
 } from '@nestjs/common';
 import { AuthService, type LoginAuthResponse } from './auth.service';
-import { AuthGuard } from './auth-guard/AuthGuard';
+import { AuthGuard, type AuthenticatedRequest } from './auth-guard/AuthGuard';
 import { SignInDto } from './dto/sign-in.dto';
+import type { Request } from 'express';
+import { updateCaptchaSession } from '../common/captcha';
 
 @Controller('auth')
 export class AuthController {
@@ -19,25 +21,19 @@ export class AuthController {
   @Post('login')
   async signIn(
     @Body() signInDTO: SignInDto,
-    @Session() session: Record<string, unknown>,
+    @Req() request: Request,
   ): Promise<LoginAuthResponse> {
     const { username, password, code } = signInDTO;
-    const sessionCode = session.code;
-    console.log(sessionCode);
-    console.log('code' + code);
-    return this.authService.signIn(username, password, code, sessionCode);
+    const captcha = await updateCaptchaSession(request, (session) => {
+      const challenge = session.captcha;
+      delete session.captcha;
+      return challenge;
+    });
+    return this.authService.signIn(username, password, code, captcha);
   }
   @UseGuards(AuthGuard)
   @Get('profile')
-  getProfile() {
-    return {
-      status: HttpStatus.OK,
-      message: '获取用户信息成功',
-      data: {
-        name: '测试接口',
-        age: 18,
-        sex: '男',
-      },
-    };
+  getProfile(@Req() request: AuthenticatedRequest) {
+    return this.authService.getProfile(request.user.sub);
   }
 }

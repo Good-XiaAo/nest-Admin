@@ -20,9 +20,13 @@ import { User } from '../user/entities/user.entity';
 import { UserService } from '../user/user.service';
 import { AuthModule } from './auth.module';
 import { AuthService } from './auth.service';
+import { CAPTCHA_TTL_MS } from '../common/captcha';
 
 const input = { userName: 'reviewUser', password: 'Review1!' };
-const captcha = { code: 'aB9x', sessionCode: 'aB9x' };
+const captcha = {
+  code: 'aB9x',
+  sessionCaptcha: { text: 'aB9x', expiresAt: Date.now() + CAPTCHA_TTL_MS },
+};
 const unauthorized = {
   status: HttpStatus.UNAUTHORIZED,
   response: {
@@ -76,7 +80,7 @@ describe('AuthService', () => {
         input.userName,
         input.password,
         code,
-        captcha.sessionCode,
+        captcha.sessionCaptcha,
       );
 
       expect(result).toEqual({
@@ -108,29 +112,49 @@ describe('AuthService', () => {
   );
 
   it.each([
-    { scenario: 'mismatched', code: 'wrong', sessionCode: captcha.sessionCode },
-    { scenario: 'missing session', code: captcha.code, sessionCode: undefined },
-    { scenario: 'empty session', code: captcha.code, sessionCode: '' },
-    { scenario: 'null session', code: captcha.code, sessionCode: null },
-    { scenario: 'non-string session', code: captcha.code, sessionCode: 1234 },
+    {
+      scenario: 'mismatched',
+      code: 'zzzz',
+      sessionCaptcha: captcha.sessionCaptcha,
+    },
+    {
+      scenario: 'missing session',
+      code: captcha.code,
+      sessionCaptcha: undefined,
+    },
+    { scenario: 'empty session', code: captcha.code, sessionCaptcha: {} },
+    { scenario: 'null session', code: captcha.code, sessionCaptcha: null },
+    {
+      scenario: 'non-object session',
+      code: captcha.code,
+      sessionCaptcha: 1234,
+    },
+    {
+      scenario: 'missing expiry',
+      code: captcha.code,
+      sessionCaptcha: { text: captcha.code },
+    },
+    {
+      scenario: 'expired',
+      code: captcha.code,
+      sessionCaptcha: { text: captcha.code, expiresAt: 0 },
+    },
   ])(
     'rejects $scenario captcha without issuing a token',
-    async ({ code, sessionCode }) => {
-      repository.createQueryBuilder('user').getOne.mockResolvedValueOnce(
-        Object.assign(new User(), {
-          userName: input.userName,
-          password: passwordHash,
-        }),
-      );
+    async ({ code, sessionCaptcha }) => {
       const signToken = jest.spyOn(jwtService, 'signAsync');
 
       await expect(
-        service.signIn(input.userName, input.password, code, sessionCode),
+        service.signIn(input.userName, input.password, code, sessionCaptcha),
       ).rejects.toMatchObject({
         ...unauthorized,
-        response: { ...unauthorized.response, message: '验证码错误' },
+        response: {
+          ...unauthorized.response,
+          message: '验证码错误或已过期，请刷新',
+        },
       });
       expect(signToken).not.toHaveBeenCalled();
+      expect(repository.createQueryBuilder).not.toHaveBeenCalled();
     },
   );
 
@@ -141,6 +165,7 @@ describe('AuthService', () => {
         Object.assign(new User(), {
           userName: input.userName,
           password: passwordHash,
+          isActive: true,
         }),
       );
 
@@ -149,11 +174,11 @@ describe('AuthService', () => {
           input.userName,
           password === 'stored hash' ? passwordHash : password,
           captcha.code,
-          captcha.sessionCode,
+          captcha.sessionCaptcha,
         ),
       ).rejects.toMatchObject({
         ...unauthorized,
-        response: { ...unauthorized.response, message: '密码错误' },
+        response: unauthorized.response,
       });
     },
   );
@@ -164,7 +189,7 @@ describe('AuthService', () => {
         'missingUser',
         input.password,
         captcha.code,
-        captcha.sessionCode,
+        captcha.sessionCaptcha,
       ),
     ).rejects.toMatchObject(unauthorized);
   });
@@ -178,7 +203,7 @@ describe('AuthService', () => {
         input.userName,
         input.password,
         captcha.code,
-        captcha.sessionCode,
+        captcha.sessionCaptcha,
       ),
     ).rejects.toBe(error);
   });
@@ -193,6 +218,44 @@ describe('AuthService', () => {
       userName: input.userName,
     });
     expect(repository.createQueryBuilder).not.toHaveBeenCalled();
+  });
+
+  it('rejects a disabled account without issuing a token', async () => {
+    repository.createQueryBuilder('user').getOne.mockResolvedValueOnce(
+      Object.assign(new User(), {
+        id: 1,
+        userName: input.userName,
+        password: passwordHash,
+        isActive: false,
+      }),
+    );
+    const signToken = jest.spyOn(jwtService, 'signAsync');
+    await expect(
+      service.signIn(
+        input.userName,
+        input.password,
+        captcha.code,
+        captcha.sessionCaptcha,
+      ),
+    ).rejects.toMatchObject(unauthorized);
+    expect(signToken).not.toHaveBeenCalled();
+  });
+
+  it('returns only public fields from the authenticated profile', async () => {
+    repository.findOneBy.mockResolvedValueOnce(
+      Object.assign(new User(), {
+        id: 1,
+        userName: input.userName,
+        isActive: true,
+        password: passwordHash,
+        internalToken: 'private-value',
+      }),
+    );
+    const result = await service.getProfile(1);
+    expect(result.data).toMatchObject({ id: 1, userName: input.userName });
+    expect(result.data).not.toHaveProperty('password');
+    expect(result.data).not.toHaveProperty('internalToken');
+    expect(repository.findOneBy).toHaveBeenCalledWith({ id: 1 });
   });
 
   it('keeps USER_NOT_FOUND for missing users in ordinary user lookups', async () => {

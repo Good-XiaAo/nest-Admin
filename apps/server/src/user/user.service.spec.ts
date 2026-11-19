@@ -9,6 +9,11 @@ import {
 } from '../../test/support/user-repository.mock';
 import { User, UserRole } from './entities/user.entity';
 import { UserService } from './user.service';
+import {
+  CAPTCHA_LENGTH,
+  CAPTCHA_TTL_MS,
+  type CaptchaChallenge,
+} from '../common/captcha';
 
 const input = { userName: 'reviewUser', password: 'Review1!' };
 
@@ -46,10 +51,10 @@ describe('UserService', () => {
       status: HttpStatus.OK,
       message: '创建成功',
       data: {
-      id: 1,
-      userName: input.userName,
-      role: UserRole.USER,
-      isActive: true,
+        id: 1,
+        userName: input.userName,
+        role: UserRole.USER,
+        isActive: true,
       },
     });
     expect(result.data).not.toHaveProperty('password');
@@ -66,6 +71,20 @@ describe('UserService', () => {
     expect(first).not.toBe(second);
     await expect(verify(first, input.password)).resolves.toBe(true);
     await expect(verify(second, input.password)).resolves.toBe(true);
+  });
+
+  it('creates a captcha with its own five-minute expiry', () => {
+    const session: { captcha?: CaptchaChallenge } = {};
+    const before = Date.now();
+    const image = service.createCode(session);
+    expect(image).toContain('<svg');
+    expect(session.captcha?.text).toHaveLength(CAPTCHA_LENGTH);
+    expect(session.captcha?.expiresAt).toBeGreaterThanOrEqual(
+      before + CAPTCHA_TTL_MS,
+    );
+    expect(session.captcha?.expiresAt).toBeLessThanOrEqual(
+      Date.now() + CAPTCHA_TTL_MS,
+    );
   });
 
   it('ignores administrative and generated fields even when called directly', async () => {

@@ -48,9 +48,9 @@
         hide-required-asterisk
         @submit.prevent="handleSubmit"
       >
-        <el-form-item label="用户名" prop="userName">
+        <el-form-item label="用户名" prop="username">
           <el-input
-            v-model.trim="form.userName"
+            v-model.trim="form.username"
             placeholder="请输入用户名"
             autocomplete="username"
             clearable
@@ -69,13 +69,14 @@
           />
         </el-form-item>
 
-        <el-form-item label="验证码" prop="captcha">
+        <el-form-item label="验证码" prop="code">
           <div class="flex w-full items-stretch gap-2">
             <el-input
               class="min-w-0 flex-1"
-              v-model.trim="form.captcha"
+              v-model.trim="form.code"
               placeholder="请输入验证码"
               autocomplete="one-time-code"
+              :maxlength="CAPTCHA_LENGTH"
               :disabled="loading || !captchaReady"
               clearable
             />
@@ -89,9 +90,12 @@
             >
               <img
                 v-if="captchaUrl"
+                :key="captchaUrl"
                 :src="captchaUrl"
                 alt="验证码，点击刷新"
                 class="block h-full w-full object-contain"
+                @load="handleCaptchaLoad"
+                @error="handleCaptchaError"
               />
               <span v-else class="block px-2 text-sm text-slate-500">
                 {{ captchaLoading ? '加载中...' : '点击刷新' }}
@@ -101,7 +105,7 @@
         </el-form-item>
 
         <div class="mb-6 flex items-center justify-between">
-          <el-checkbox v-model="form.remember">记住我</el-checkbox>
+          <el-checkbox v-model="rememberUsername">记住用户名</el-checkbox>
           <button
             type="button"
             class="text-sm font-medium text-brand-600 transition-colors hover:text-brand-700 hover:underline"
@@ -113,10 +117,9 @@
 
         <el-button
           type="primary"
-          size="large"
           class="w-full"
           :loading="loading"
-          :disabled="loading || !captchaReady"
+          :disabled="!captchaReady"
           native-type="submit"
         >
           {{ loading ? '登录中...' : '登 录' }}
@@ -128,118 +131,143 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import axios from 'axios'
 import { Lock, User } from '@element-plus/icons-vue'
 import type { FormInstance, FormRules } from 'element-plus'
+import { signIn, type LoginRequest } from '@/api/auth'
 import { getCaptcha } from '@/api/user'
+import { useAuthStore } from '@/stores/auth'
+import { getErrorMessage } from '@/utils/request'
+import { readStorage, writeStorage } from '@/utils/storage'
 
-interface LoginForm {
-  userName: string
-  password: string
-  remember: boolean
-  captcha: string
-}
+const CAPTCHA_LENGTH = 4
+const USERNAME_KEY = 'nest-admin:username'
+const rememberedUsername = readStorage('local', USERNAME_KEY) ?? ''
+const rememberUsername = ref(Boolean(rememberedUsername))
+const router = useRouter()
+const route = useRoute()
+const auth = useAuthStore()
+const controller = new AbortController()
 
 const formRef = ref<FormInstance>()
 const loading = ref(false)
 
-const form = reactive<LoginForm>({
-  userName: '',
-  password: '',
-  remember: false,
-  captcha: '',
+const form = reactive<LoginRequest>({
+  username: rememberedUsername,
+  password: 'Admimin123!',
+  code: '',
 })
 
 const captchaUrl = ref('')
 const captchaLoading = ref(false)
-const captchaReady = computed(() => !captchaLoading.value && Boolean(captchaUrl.value))
-let captchaObjectUrl = ''
-let isUnmounted = false
+const captchaLoaded = ref(false)
+const captchaReady = computed(() => !captchaLoading.value && captchaLoaded.value)
+
+watch(rememberUsername, (remember) => {
+  if (!remember) writeStorage('local', USERNAME_KEY, null)
+})
 
 /** 释放上一次的 Blob URL，并清除已失效的图片。 */
 const revokeCaptchaUrl = () => {
-  if (captchaObjectUrl) {
-    URL.revokeObjectURL(captchaObjectUrl)
-    captchaObjectUrl = ''
-  }
+  if (captchaUrl.value) URL.revokeObjectURL(captchaUrl.value)
   captchaUrl.value = ''
+  captchaLoaded.value = false
 }
 
-/**
- * 拉取并展示验证码。
- * 只负责「展示 + 刷新」，不校验、不提交；
- * 验证码文本由服务端写入 session，等登录接口接入时再一起校验。
- */
+const showLocalError = async (error: unknown) => {
+  if (controller.signal.aborted || axios.isAxiosError(error) || axios.isCancel(error)) return
+  const message = await getErrorMessage(error)
+  if (!controller.signal.aborted) ElMessage.error(message)
+}
+
 const refreshCaptcha = async () => {
-  if (isUnmounted || captchaLoading.value || loading.value) return
+  if (controller.signal.aborted || captchaLoading.value || loading.value) return
   captchaLoading.value = true
   try {
     // 刷新会替换服务端 session 中的验证码，旧输入和旧图不能继续使用。
-    form.captcha = ''
-    formRef.value?.clearValidate('captcha')
+    form.code = ''
+    formRef.value?.clearValidate('code')
     revokeCaptchaUrl()
 
-    const blob = await getCaptcha()
+    const blob = await getCaptcha(controller.signal)
     // 请求可能晚于组件卸载完成，此时不能再创建无人释放的 Blob URL。
-    if (isUnmounted) return
+    if (controller.signal.aborted) return
 
-    captchaObjectUrl = URL.createObjectURL(blob)
-    captchaUrl.value = captchaObjectUrl
-  } catch {
-    if (isUnmounted) return
-    // 错误提示已由 request 拦截器统一处理，保留刷新入口供用户重试。
-    revokeCaptchaUrl()
+    captchaUrl.value = URL.createObjectURL(blob)
+  } catch (error) {
+    await showLocalError(error)
   } finally {
-    if (!isUnmounted) captchaLoading.value = false
+    if (!controller.signal.aborted) captchaLoading.value = false
   }
-  
+}
+
+const isCurrentCaptcha = (event: Event) =>
+  !controller.signal.aborted && (event.target as HTMLImageElement).src === captchaUrl.value
+
+const handleCaptchaLoad = (event: Event) => {
+  if (isCurrentCaptcha(event)) captchaLoaded.value = true
+}
+
+const handleCaptchaError = (event: Event) => {
+  if (!isCurrentCaptcha(event)) return
+  revokeCaptchaUrl()
+  ElMessage.error('验证码图片加载失败，请点击刷新重试')
 }
 
 onMounted(refreshCaptcha)
 onBeforeUnmount(() => {
-  isUnmounted = true
+  controller.abort()
   revokeCaptchaUrl()
 })
 
-/*
- * 校验规则只约束「格式是否可能是合法输入」，故意不做密码复杂度校验：
- * 登录时不该复刻注册的强度规则（例如后端 CreateUserDto 的大小写+数字+特殊字符），
- * 否则历史上改过策略的老账号将永远无法登录。复杂度校验属于注册/改密环节。
- * 长度上下限与后端 CreateUserDto 保持一致。
- */
-const rules: FormRules = {
-  userName: [
-    { required: true, message: '请输入用户名', trigger: 'blur' },
-    { min: 2, max: 32, message: '用户名长度为 2 到 32 位', trigger: 'blur' },
-  ],
-  password: [
-    { required: true, message: '请输入密码', trigger: 'blur' },
-    { min: 6, max: 20, message: '密码长度为 6 到 20 位', trigger: 'blur' },
-  ],
-  captcha: [
+// 登录只检查必填信息；密码强度与注册长度策略由创建/改密接口负责。
+const rules: FormRules<LoginRequest> = {
+  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
+  password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
+  code: [
     { required: true, message: '请输入验证码', trigger: 'blur' },
-    { min: 4, max: 4, message: '验证码长度为 4 位', trigger: 'blur' },
+    { pattern: /^[a-zA-Z0-9]{4}$/, message: '请输入 4 位字母或数字验证码', trigger: 'blur' },
   ],
 }
 
 /** 先加锁再校验，防重覆盖校验和提交；校验不通过时统一解锁。 */
 const handleSubmit = async () => {
-  if (isUnmounted || !formRef.value || loading.value || !captchaReady.value) return
+  if (controller.signal.aborted || !formRef.value || loading.value || !captchaReady.value) return
 
   loading.value = true
+  let refreshAfterFailure = false
   try {
     const valid = await formRef.value.validate().catch(() => false)
-    if (!valid || isUnmounted) return
+    if (!valid || controller.signal.aborted) return
 
-    // 静态页面阶段：后端尚无登录接口（server 端只有 user 的 CRUD，
-    // 且没有任何 /auth/login 路由），这里先模拟请求耗时。
-    // 接入接口时把这段替换成 request.post('/auth/login', form) 即可。
-    await new Promise((resolve) => setTimeout(resolve, 800))
-    if (isUnmounted) return
+    const response = await signIn({ ...form }, controller.signal)
+    if (controller.signal.aborted) return
+    auth.setSession(response.token, response.data)
+    writeStorage('local', USERNAME_KEY, rememberUsername.value ? form.username : null)
+    form.password = ''
+    form.code = ''
+    ElMessage.success('登录成功')
 
-    ElMessage.success('校验通过。登录接口尚未接入，下一轮再补。')
+    const redirect = route.query.redirect
+    const target =
+      typeof redirect === 'string' &&
+      redirect.startsWith('/') &&
+      !redirect.startsWith('//') &&
+      router.resolve(redirect).matched.some((record) => record.meta.requiresAuth)
+        ? redirect
+        : '/home'
+    await router.replace(target)
+  } catch (error) {
+    if (controller.signal.aborted || axios.isCancel(error)) return
+    refreshAfterFailure = true
+    await showLocalError(error)
   } finally {
-    if (!isUnmounted) loading.value = false
+    if (!controller.signal.aborted) {
+      loading.value = false
+      if (refreshAfterFailure) await refreshCaptcha()
+    }
   }
 }
 

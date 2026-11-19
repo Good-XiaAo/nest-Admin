@@ -6,11 +6,12 @@ import {
   Patch,
   Param,
   Delete,
-  Session,
+  Req,
   Res,
   HttpCode,
 } from '@nestjs/common';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
+import { updateCaptchaSession } from '../common/captcha';
 import { UserService } from './user.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -24,8 +25,11 @@ export class UserController {
     return this.userService.createUser(createUserDto);
   }
   @Get('code')
-  createCode(@Res() res: Response, @Session() session: Record<string, any>) {
-    const code = this.userService.createCode(session);
+  async createCode(@Res() res: Response, @Req() request: Request) {
+    const code = await updateCaptchaSession(request, (session) =>
+      this.userService.createCode(session),
+    );
+    res.set('Cache-Control', 'no-store');
     res.type('image/svg+xml');
     res.send(code);
   }

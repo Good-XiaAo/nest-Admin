@@ -5,6 +5,8 @@ import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { createTestJwtService } from '../../test/support/jwt';
 import { createUserRepositoryMock } from '../../test/support/user-repository.mock';
+import { createCaptchaRequest } from '../../test/support/session';
+import { CAPTCHA_TTL_MS } from '../common/captcha';
 import { User } from '../user/entities/user.entity';
 import { UserService } from '../user/user.service';
 import { AuthController } from './auth.controller';
@@ -46,8 +48,18 @@ describe('AuthController', () => {
       }),
     );
 
-    const session = { code: credentials.code };
-    const result = await controller.signIn(credentials, session);
+    const request = await createCaptchaRequest({
+      text: credentials.code,
+      expiresAt: Date.now() + CAPTCHA_TTL_MS,
+    });
+    const result = await controller.signIn(credentials, request);
+    expect(request.session.captcha).toBeUndefined();
+    await expect(controller.signIn(credentials, request)).rejects.toMatchObject(
+      {
+        status: HttpStatus.UNAUTHORIZED,
+        response: { message: '验证码错误或已过期，请刷新' },
+      },
+    );
 
     expect(result).toEqual({
       status: HttpStatus.OK,

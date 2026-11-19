@@ -11,8 +11,25 @@ import { QueryFailedError, Repository } from 'typeorm';
 import { User, UserRole } from './entities/user.entity';
 import { argon2id, hash } from 'argon2';
 import * as svgCaptcha from 'svg-captcha';
+import type { SessionData } from 'express-session';
+import { CAPTCHA_LENGTH, CAPTCHA_TTL_MS } from '../common/captcha';
 
 export type PublicUser = Omit<User, 'password'>;
+
+export const toPublicUser = (user: User): PublicUser => ({
+  id: user.id,
+  userName: user.userName,
+  nickname: user.nickname,
+  email: user.email,
+  phone: user.phone,
+  avatar: user.avatar,
+  role: user.role,
+  isActive: user.isActive,
+  lastLoginAt: user.lastLoginAt,
+  createdAt: user.createdAt,
+  updatedAt: user.updatedAt,
+  deletedAt: user.deletedAt,
+});
 
 export interface CreateUserResponse {
   status: HttpStatus.OK;
@@ -39,7 +56,7 @@ export class UserService {
       email: createUserDto.email ?? null,
       phone: createUserDto.phone ?? null,
       avatar: createUserDto.avatar ?? null,
-      role: UserRole.ADMIN,
+      role: UserRole.USER,
       isActive: true,
     });
 
@@ -48,20 +65,7 @@ export class UserService {
       return {
         status: HttpStatus.OK,
         message: '创建成功',
-        data: {
-          id: savedUser.id,
-          userName: savedUser.userName,
-          nickname: savedUser.nickname,
-          email: savedUser.email,
-          phone: savedUser.phone,
-          avatar: savedUser.avatar,
-          role: savedUser.role,
-          isActive: savedUser.isActive,
-          lastLoginAt: savedUser.lastLoginAt,
-          createdAt: savedUser.createdAt,
-          updatedAt: savedUser.updatedAt,
-          deletedAt: savedUser.deletedAt,
-        },
+        data: toPublicUser(savedUser),
       };
     } catch (error: unknown) {
       if (this.isDuplicateEntry(error)) {
@@ -88,15 +92,18 @@ export class UserService {
     );
   }
 
-  createCode(session: Record<string, any>) {
+  createCode(session: Pick<SessionData, 'captcha'>) {
     const captcha = svgCaptcha.create({
-      size: 4,
+      size: CAPTCHA_LENGTH,
       fontSize: 50,
       width: 120,
       height: 38,
       background: '#cc9966',
     });
-    session.code = captcha.text;
+    session.captcha = {
+      text: captcha.text,
+      expiresAt: Date.now() + CAPTCHA_TTL_MS,
+    };
     return captcha.data;
   }
 
@@ -123,6 +130,10 @@ export class UserService {
       .addSelect('user.password')
       .where('user.userName = :username', { username })
       .getOne();
+  }
+
+  findPublicById(id: number): Promise<User | null> {
+    return this.userRepository.findOneBy({ id });
   }
 
   update(id: number, updateUserDto: UpdateUserDto) {

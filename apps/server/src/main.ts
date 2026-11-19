@@ -11,8 +11,12 @@ async function bootstrap() {
     session({
       secret: process.env.SESSION_SECRET ?? 'nestAdmin-session-secret',
       rolling: true,
+      resave: false,
+      saveUninitialized: false,
       name: 'nestAdmin-session-id',
       cookie: {
+        httpOnly: true,
+        sameSite: 'lax',
         maxAge: 1000 * 60 * 60 * 24,
       },
     }),

@@ -3,7 +3,10 @@ import request from '@/utils/request'
 /**
  * 获取图形验证码
  */
-export const getCaptcha = () =>
-  request
-    .get<Blob>('/user/code', { responseType: 'blob' })
-    .then((response) => response.data)
+export const getCaptcha = async (signal?: AbortSignal): Promise<Blob> => {
+  const { data } = await request.get<Blob>('/user/code', { responseType: 'blob', signal })
+  if (!(data instanceof Blob) || !data.size || !data.type.startsWith('image/')) {
+    throw new Error('验证码响应无效，请点击刷新重试')
+  }
+  return data
+}
