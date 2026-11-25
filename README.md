@@ -22,6 +22,14 @@ Install all workspace dependencies from the repository root:
 pnpm install
 ```
 
+Before starting the API, copy `apps/server/.env.example` to `apps/server/.env`, configure MySQL, and fill in both `JWT_SECRET` and `SESSION_SECRET`. Generate each secret separately using:
+
+```sh
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+Missing or empty secrets stop startup immediately. Development without Redis uses a five-minute TTL memory store capped at 10,000 sessions.
+
 Run both applications in parallel:
 
 ```sh
@@ -51,3 +59,11 @@ Run a command in one workspace package:
 pnpm --filter @nest-admin/web build
 pnpm --filter @nest-admin/server test
 ```
+
+## API and production setup
+
+The API currently exposes public registration (`POST /user`), captcha (`GET /user/code`), login (`POST /auth/login`), and authenticated profile (`GET /auth/profile`). `GET /user/:username` allows the account owner or a currently active administrator. List, update and delete user routes are removed until their behavior and permissions are implemented.
+
+Set `NODE_ENV=production`, use two secrets of at least 32 characters each, and configure `REDIS_URL` pointing to Redis 6.2 or newer. Replicas must share the same Redis endpoint and signing secrets. Production requires HTTPS behind one trusted reverse proxy; the proxy must strip incoming forwarding headers and set its own. Route `/api/*` to the API while stripping `/api`.
+
+Build the server before running `pnpm --filter @nest-admin/server start:prod`; its entry is `apps/server/dist/main.js`. Run `pnpm --filter @nest-admin/server test:build` after building to verify the entry, CommonJS dependency compatibility and startup validation without MySQL. Provision the MySQL schema before production startup, where automatic schema synchronization is disabled.

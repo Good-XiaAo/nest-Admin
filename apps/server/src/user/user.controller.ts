@@ -3,18 +3,20 @@ import {
   Get,
   Post,
   Body,
-  Patch,
   Param,
-  Delete,
   Req,
   Res,
   HttpCode,
+  UseGuards,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { updateCaptchaSession } from '../common/captcha';
+import { saveCaptchaSession } from '../common/captcha';
 import { UserService } from './user.service';
 import { CreateUserDto } from './dto/create-user.dto';
-import { UpdateUserDto } from './dto/update-user.dto';
+import {
+  AuthGuard,
+  type AuthenticatedRequest,
+} from '../auth/auth-guard/AuthGuard';
 
 @Controller('user')
 export class UserController {
@@ -26,7 +28,7 @@ export class UserController {
   }
   @Get('code')
   async createCode(@Res() res: Response, @Req() request: Request) {
-    const code = await updateCaptchaSession(request, (session) =>
+    const code = await saveCaptchaSession(request, (session) =>
       this.userService.createCode(session),
     );
     res.set('Cache-Control', 'no-store');
@@ -34,23 +36,12 @@ export class UserController {
     res.send(code);
   }
 
-  @Get()
-  findAll() {
-    return this.userService.findAll();
-  }
-
+  @UseGuards(AuthGuard)
   @Get(':username')
-  findOne(@Param('username') username: string) {
-    return this.userService.findOne(username);
-  }
-
-  @Patch(':id')
-  update(@Param('id') id: string, @Body() updateUserDto: UpdateUserDto) {
-    return this.userService.update(+id, updateUserDto);
-  }
-
-  @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.userService.remove(+id);
+  findOne(
+    @Param('username') username: string,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.userService.findOneForRequester(username, request.user.sub);
   }
 }

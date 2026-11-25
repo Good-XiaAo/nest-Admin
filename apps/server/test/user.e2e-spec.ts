@@ -12,6 +12,7 @@ import {
   createDatabaseError,
   createUserRepositoryMock,
 } from './support/user-repository.mock';
+import { createTestJwtService } from './support/jwt';
 
 const input = { userName: 'reviewUser', password: 'Review1!' };
 
@@ -36,6 +37,73 @@ describe('POST /user (HTTP regression)', () => {
     if (app) await app.close();
   });
 
+  it('denies anonymous user lookups before querying the database', async () => {
+    await request(app.getHttpServer()).get('/user/reviewUser').expect(401);
+    expect(repository.findOneBy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['owner', 1, UserRole.USER, true, 200],
+    ['other user', 2, UserRole.USER, true, 403],
+    ['administrator', 2, UserRole.ADMIN, true, 200],
+    ['disabled administrator', 2, UserRole.ADMIN, false, 401],
+  ] as const)(
+    'checks current permissions for %s',
+    async (_label, id, role, isActive, status) => {
+      const target = Object.assign(new User(), {
+        id: 1,
+        userName: input.userName,
+        email: 'review@example.com',
+        password: 'private-hash',
+        internalToken: 'private-token',
+      });
+      repository.findOneBy
+        .mockResolvedValueOnce(
+          Object.assign(new User(), { id, userName: 'caller', role, isActive }),
+        )
+        .mockResolvedValueOnce(target);
+      const token = await createTestJwtService().signAsync({
+        sub: id,
+        username: 'caller',
+        role: 'admin',
+      });
+      const response = await request(app.getHttpServer())
+        .get('/user/reviewUser')
+        .set('Authorization', `Bearer ${token}`)
+        .expect(status);
+      if (status === 200) {
+        expect(response.body).toMatchObject({
+          id: 1,
+          email: 'review@example.com',
+        });
+        expect(response.body).not.toHaveProperty('password');
+        expect(response.body).not.toHaveProperty('internalToken');
+      }
+    },
+  );
+
+  it('rejects a token whose account no longer exists', async () => {
+    const token = await createTestJwtService().signAsync({
+      sub: 999,
+      username: 'deleted',
+    });
+    await request(app.getHttpServer())
+      .get('/user/reviewUser')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(401);
+  });
+
+  it('does not expose placeholder list, update or delete routes', async () => {
+    await request(app.getHttpServer()).get('/user').expect(404);
+    await request(app.getHttpServer())
+      .patch('/user/1')
+      .send({ nickname: 'changed' })
+      .expect(404);
+    await request(app.getHttpServer()).delete('/user/1').expect(404);
+    expect(repository.findOneBy).not.toHaveBeenCalled();
+    expect(repository.save).not.toHaveBeenCalled();
+  });
+
   it('creates only a normal active account and stores a verifiable hash', async () => {
     const response = await request(app.getHttpServer())
       .post('/user')
@@ -58,7 +126,9 @@ describe('POST /user (HTTP regression)', () => {
         isActive: true,
       },
     });
-    expect(response.body.data).not.toHaveProperty('password');
+    expect((response.body as { data: unknown }).data).not.toHaveProperty(
+      'password',
+    );
     expect(response.text).not.toContain(input.password);
     expect(response.text).not.toContain(saved.password);
     expect(repository.save).toHaveBeenCalledTimes(1);

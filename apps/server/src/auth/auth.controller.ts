@@ -12,7 +12,7 @@ import { AuthService, type LoginAuthResponse } from './auth.service';
 import { AuthGuard, type AuthenticatedRequest } from './auth-guard/AuthGuard';
 import { SignInDto } from './dto/sign-in.dto';
 import type { Request } from 'express';
-import { updateCaptchaSession } from '../common/captcha';
+import { consumeCaptchaSession } from '../common/captcha';
 
 @Controller('auth')
 export class AuthController {
@@ -24,11 +24,7 @@ export class AuthController {
     @Req() request: Request,
   ): Promise<LoginAuthResponse> {
     const { username, password, code } = signInDTO;
-    const captcha = await updateCaptchaSession(request, (session) => {
-      const challenge = session.captcha;
-      delete session.captcha;
-      return challenge;
-    });
+    const captcha = await consumeCaptchaSession(request);
     return this.authService.signIn(username, password, code, captcha);
   }
   @UseGuards(AuthGuard)

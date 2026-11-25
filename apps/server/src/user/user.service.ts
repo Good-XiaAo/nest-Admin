@@ -1,11 +1,12 @@
 import {
   ConflictException,
+  ForbiddenException,
   HttpStatus,
   Injectable,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { CreateUserDto } from './dto/create-user.dto';
-import { UpdateUserDto } from './dto/update-user.dto';
 import { InjectRepository } from '@nestjs/typeorm';
 import { QueryFailedError, Repository } from 'typeorm';
 import { User, UserRole } from './entities/user.entity';
@@ -107,9 +108,6 @@ export class UserService {
     return captcha.data;
   }
 
-  findAll() {
-    return `This action returns all user`;
-  }
   async findOne(username: string): Promise<User> {
     const user = await this.userRepository.findOneBy({ userName: username });
     if (!user) {
@@ -136,12 +134,18 @@ export class UserService {
     return this.userRepository.findOneBy({ id });
   }
 
-  update(id: number, updateUserDto: UpdateUserDto) {
-    void updateUserDto;
-    return `This action updates a #${id} user`;
-  }
-
-  remove(id: number) {
-    return `This action removes a #${id} user`;
+  async findOneForRequester(
+    username: string,
+    requesterId: number,
+  ): Promise<PublicUser> {
+    const requester = await this.findPublicById(requesterId);
+    if (!requester?.isActive) {
+      throw new UnauthorizedException('账号不可用，请重新登录');
+    }
+    const user = await this.findOne(username);
+    if (requester.role !== UserRole.ADMIN && requester.id !== user.id) {
+      throw new ForbiddenException('无权查看其他用户资料');
+    }
+    return toPublicUser(user);
   }
 }

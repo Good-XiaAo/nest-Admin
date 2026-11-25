@@ -23,6 +23,7 @@ import { User, UserRole } from '../src/user/entities/user.entity';
 import { UserService } from '../src/user/user.service';
 import { createTestJwtService } from './support/jwt';
 import { createUserRepositoryMock } from './support/user-repository.mock';
+import { CaptchaMemoryStore } from '../src/common/captcha-memory-store';
 
 const credentials = {
   username: 'reviewUser',
@@ -35,7 +36,7 @@ describe('Authentication (HTTP regression)', () => {
   let repository: ReturnType<typeof createUserRepositoryMock>;
   let passwordHash: string;
   let user: User;
-  let store: session.MemoryStore;
+  let store: CaptchaMemoryStore;
   let client: ReturnType<typeof request.agent>;
   let currentCode: string;
 
@@ -80,7 +81,7 @@ describe('Authentication (HTTP regression)', () => {
     app = module.createNestApplication<INestApplication<Server>>({
       logger: false,
     });
-    store = new session.MemoryStore();
+    store = new CaptchaMemoryStore();
     app.use(
       session({
         secret: 'authentication-regression-session-secret',
@@ -89,7 +90,7 @@ describe('Authentication (HTTP regression)', () => {
         resave: false,
         saveUninitialized: false,
         cookie: {
-          maxAge: 24 * 60 * 60 * 1000,
+          maxAge: CAPTCHA_TTL_MS,
           httpOnly: true,
           sameSite: 'lax',
         },
@@ -102,6 +103,7 @@ describe('Authentication (HTTP regression)', () => {
 
   afterEach(async () => {
     if (app) await app.close();
+    store?.close();
     jest.restoreAllMocks();
   });
 
@@ -223,13 +225,15 @@ describe('Authentication (HTTP regression)', () => {
   it('permits only one of two concurrent login requests using the same captcha', async () => {
     const input = await fetchCaptcha();
     const save = jest.spyOn(store, 'set');
+    const destroy = jest.spyOn(store, 'destroy');
     const responses = await Promise.all([
       client.post('/auth/login').send(input),
       client.post('/auth/login').send(input),
     ]);
     expect(responses.map(({ status }) => status).sort()).toEqual([200, 401]);
     expect(repository.createQueryBuilder).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).not.toHaveBeenCalled();
+    expect(destroy).toHaveBeenCalledTimes(1);
   });
 
   it('invalidates the previous captcha when refreshed and permits retry with a new captcha', async () => {
@@ -237,6 +241,33 @@ describe('Authentication (HTTP regression)', () => {
     await fetchCaptcha();
     await client.post('/auth/login').send(old).expect(401);
     const fresh = await fetchCaptcha();
+    await client.post('/auth/login').send(fresh).expect(200);
+  });
+
+  it('keeps a fresh captcha usable when the previous login response arrives late', async () => {
+    const input = await fetchCaptcha();
+    let release!: (value: User) => void;
+    let started!: () => void;
+    const waiting = new Promise<User>((resolve) => {
+      release = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    repository.createQueryBuilder('user').getOne.mockImplementationOnce(() => {
+      started();
+      return waiting;
+    });
+    const pending = client
+      .post('/auth/login')
+      .send(input)
+      .then((response) => response);
+    await entered;
+    const fresh = await fetchCaptcha();
+    release(user);
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(response.headers['set-cookie']).toBeUndefined();
     await client.post('/auth/login').send(fresh).expect(200);
   });
 

@@ -1,6 +1,7 @@
 {
   "moduleFileExtensions": ["js", "json", "ts"],
   "rootDir": ".",
+  "setupFiles": ["<rootDir>/setup.cjs"],
   "testEnvironment": "node",
   "testRegex": ".e2e-spec.ts$",
   "transform": {

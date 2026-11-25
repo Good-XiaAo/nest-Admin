@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import { UserRole } from './entities/user.entity';
 import { UserController } from './user.controller';
 import { UserService, type CreateUserResponse } from './user.service';
+import { SecurityModule } from '../auth/security.module';
 
 const input = { userName: 'reviewUser', password: 'Review1!' };
 
@@ -14,6 +15,7 @@ describe('UserController', () => {
   beforeEach(async () => {
     userService.createUser.mockReset();
     const module = await Test.createTestingModule({
+      imports: [SecurityModule],
       controllers: [UserController],
       providers: [{ provide: UserService, useValue: userService }],
     }).compile();

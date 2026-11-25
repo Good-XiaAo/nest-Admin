@@ -53,7 +53,8 @@ describe('AuthController', () => {
       expiresAt: Date.now() + CAPTCHA_TTL_MS,
     });
     const result = await controller.signIn(credentials, request);
-    expect(request.session.captcha).toBeUndefined();
+    expect(request.session).toBeUndefined();
+    request.sessionStore.close();
     await expect(controller.signIn(credentials, request)).rejects.toMatchObject(
       {
         status: HttpStatus.UNAUTHORIZED,
