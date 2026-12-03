@@ -12,15 +12,19 @@ export interface AuthUser {
   nickname: string | null
   role: 'admin' | 'user'
   isActive: boolean
+  email: string | null
+  phone: string | null
+  lastLoginAt: string | null
+  createdAt: string
 }
 
-export interface ProfileResponse {
+export interface UserResponse {
   status: number
   message: string
   data: AuthUser
 }
 
-export interface LoginResponse extends ProfileResponse {
+export interface LoginResponse extends UserResponse {
   token: string
 }
 
@@ -28,4 +32,4 @@ export const signIn = (data: LoginRequest, signal?: AbortSignal) =>
   request.post<LoginResponse>('/auth/login', data, { signal }).then(({ data }) => data)
 
 export const getProfile = (signal?: AbortSignal) =>
-  request.get<ProfileResponse>('/auth/profile', { signal }).then(({ data }) => data)
+  request.get<UserResponse>('/auth/profile', { signal, inlineError: true }).then(({ data }) => data)

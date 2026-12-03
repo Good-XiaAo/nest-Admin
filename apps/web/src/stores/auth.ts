@@ -1,9 +1,11 @@
 import { computed, onScopeDispose, ref } from 'vue'
 import { defineStore } from 'pinia'
-import type { AuthUser } from '@/api/auth'
+import { getProfile, type AuthUser } from '@/api/auth'
 import { readStorage, writeStorage } from '@/utils/storage'
 
 const TOKEN_KEY = 'nest-admin:token'
+
+type ProfileStatus = 'idle' | 'loading' | 'ready' | 'error'
 
 const getTokenExpiry = (token: string): number => {
   try {
@@ -21,15 +23,25 @@ export const useAuthStore = defineStore('auth', () => {
   const token = ref(readStorage('session', TOKEN_KEY) ?? '')
   const expiresAt = ref(getTokenExpiry(token.value))
   const user = ref<AuthUser | null>(null)
+  const profileStatus = ref<ProfileStatus>('idle')
   const isAuthenticated = computed(() => Boolean(token.value))
   let expiryTimer: number | undefined
+  let pendingProfile: { controller: AbortController; promise: Promise<AuthUser | null> } | undefined
+
+  const cancelProfile = () => {
+    const pending = pendingProfile
+    pendingProfile = undefined
+    pending?.controller.abort()
+  }
 
   const clearSession = () => {
     window.clearTimeout(expiryTimer)
     expiryTimer = undefined
+    cancelProfile()
     token.value = ''
     expiresAt.value = 0
     user.value = null
+    profileStatus.value = 'idle'
     writeStorage('session', TOKEN_KEY, null)
   }
 
@@ -51,15 +63,51 @@ export const useAuthStore = defineStore('auth', () => {
     if (expiry <= Date.now() || !nextUser || typeof nextUser.userName !== 'string') {
       throw new Error('登录响应无效，请重新登录')
     }
+    cancelProfile()
     token.value = nextToken
     expiresAt.value = expiry
     user.value = nextUser
+    profileStatus.value = 'ready'
     writeStorage('session', TOKEN_KEY, nextToken)
     scheduleExpiry()
   }
 
-  const setUser = (nextUser: AuthUser) => {
-    user.value = nextUser
+  // 路由守卫和后台布局共享同一个请求，禁止旧会话的响应覆盖新账号。
+  const ensureProfile = (): Promise<AuthUser | null> => {
+    if (!checkSession()) return Promise.resolve(null)
+    if (user.value) return Promise.resolve(user.value)
+    if (pendingProfile) return pendingProfile.promise
+
+    const controller = new AbortController()
+    const requestToken = token.value
+    const isCurrent = () =>
+      !controller.signal.aborted && token.value === requestToken && checkSession()
+
+    profileStatus.value = 'loading'
+    const promise = getProfile(controller.signal)
+      .then(({ data }) => {
+        if (!isCurrent()) return null
+        if (
+          !data ||
+          typeof data.userName !== 'string' ||
+          data.isActive !== true ||
+          (data.role !== 'admin' && data.role !== 'user')
+        ) {
+          throw new Error('账号资料响应无效')
+        }
+        user.value = data
+        profileStatus.value = 'ready'
+        return data
+      })
+      .catch(() => {
+        if (isCurrent()) profileStatus.value = 'error'
+        return null
+      })
+      .finally(() => {
+        if (pendingProfile?.controller === controller) pendingProfile = undefined
+      })
+    pendingProfile = { controller, promise }
+    return promise
   }
 
   const handleVisibilityChange = () => {
@@ -70,8 +118,18 @@ export const useAuthStore = defineStore('auth', () => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
   onScopeDispose(() => {
     window.clearTimeout(expiryTimer)
+    cancelProfile()
     document.removeEventListener('visibilitychange', handleVisibilityChange)
   })
 
-  return { token, user, isAuthenticated, checkSession, setSession, setUser, clearSession }
+  return {
+    token,
+    user,
+    profileStatus,
+    isAuthenticated,
+    checkSession,
+    setSession,
+    ensureProfile,
+    clearSession,
+  }
 })

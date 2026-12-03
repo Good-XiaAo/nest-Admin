@@ -19,13 +19,16 @@ registerHooks({
 
 const { useAuthStore } = await import('../src/stores/auth.ts')
 const { default: request, getErrorMessage } = await import('../src/utils/request.ts')
-const { getCaptcha } = await import('../src/api/user.ts')
+const { getCaptcha, getUserByUsername } = await import('../src/api/user.ts')
 const { signIn } = await import('../src/api/auth.ts')
+const navigationUtils = await import('../src/router/navigation.ts')
+const { getActiveMenu, getActiveMenuGroups, getBreadcrumbs, getMenuItems } = navigationUtils
 
 const makeToken = (seconds = 60) =>
   `e30.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + seconds })).toString('base64url')}.test`
 
 const user = { id: 1, userName: 'reviewUser', nickname: null, role: 'user', isActive: true }
+const admin = { ...user, id: 2, userName: 'reviewAdmin', role: 'admin' }
 const response = (config, data, status = 200) => ({
   config,
   data,
@@ -58,6 +61,11 @@ const createAppRouter = () =>
       '@/stores/auth': { useAuthStore },
       '@/views/login/index.vue': { default: {} },
       '@/views/home/index.vue': { default: {} },
+      './navigation': navigationUtils,
+      '@/layouts/AdminLayout.vue': { default: {} },
+      '@/views/profile/index.vue': { default: {} },
+      '@/views/status/index.vue': { default: {} },
+      '@/views/system/users/index.vue': { default: {} },
     },
     { document },
   ).default
@@ -219,6 +227,145 @@ test('canceled requests do not produce error notifications', async () => {
     throw new CanceledError()
   }
   await assert.rejects(request.get('/user/code'), (error) => axios.isCancel(error))
+  assert.deepEqual(messages, [])
+})
+
+test('derives role visibility, active item and breadcrumbs from the actual routes', () => {
+  const router = createAppRouter()
+  const menu = (account) => getMenuItems(router.options.routes, account)
+  for (const account of [null, user, { ...admin, isActive: false }]) {
+    assert.deepEqual(
+      menu(account).map((item) => item.title),
+      ['首页'],
+    )
+  }
+  const [homeMenu, systemMenu] = menu(admin)
+  assert.equal(homeMenu.name, 'home')
+  assert.equal(systemMenu.title, '系统管理')
+  assert.deepEqual(
+    systemMenu.children.map((item) => item.name),
+    ['user-search'],
+  )
+
+  const home = router.resolve({ name: 'home' }).matched.at(-1)
+  const matched = router.resolve('/system/users').matched
+  assert.equal(getActiveMenu(matched), 'user-search')
+  assert.deepEqual(getActiveMenuGroups(menu(admin), 'user-search'), [systemMenu.key])
+  assert.deepEqual(getActiveMenuGroups(menu(user), 'user-search'), [])
+  assert.equal(getActiveMenu(router.resolve('/profile').matched), '')
+  assert.deepEqual(getBreadcrumbs(matched, home), [
+    { title: '首页', to: { name: 'home' } },
+    { title: '系统管理', to: undefined },
+    { title: '用户查询', to: undefined },
+  ])
+  assert.deepEqual(getBreadcrumbs(router.resolve('/home').matched, home), [
+    { title: '首页', to: undefined },
+  ])
+})
+
+for (const account of [admin, user]) {
+  test(`a direct visit restores the ${account.role} profile before granting access`, async () => {
+    const token = makeToken()
+    window.sessionStorage.setItem('nest-admin:token', token)
+    const auth = useAuthStore()
+    const router = createAppRouter()
+    let requestCount = 0
+    request.defaults.adapter = async (config) => {
+      requestCount += 1
+      assert.equal(config.url, '/auth/profile')
+      assert.equal(config.headers.get('Authorization'), `Bearer ${token}`)
+      return response(config, { data: account })
+    }
+    assert.equal(auth.user, null)
+    await router.push('/system/users')
+    assert.equal(router.currentRoute.value.name, account === admin ? 'user-search' : 'forbidden')
+    assert.deepEqual(auth.user, account)
+    assert.equal(requestCount, 1)
+    await router.push('/profile')
+    assert.equal(router.currentRoute.value.name, 'profile')
+  })
+}
+
+test('a profile error denies a deep link and can be retried from home', async () => {
+  window.sessionStorage.setItem('nest-admin:token', makeToken())
+  const auth = useAuthStore()
+  const router = createAppRouter()
+  let requestCount = 0
+  request.defaults.adapter = async (config) => {
+    if (++requestCount === 1) throw httpError(config, {}, 503)
+    return response(config, { data: admin })
+  }
+  await router.push('/system/users')
+  assert.equal(router.currentRoute.value.name, 'home')
+  assert.equal(auth.user, null)
+  assert.equal(auth.profileStatus, 'error')
+  assert.deepEqual(messages, [])
+  assert.deepEqual(await Promise.all([auth.ensureProfile(), auth.ensureProfile()]), [admin, admin])
+  assert.equal(auth.profileStatus, 'ready')
+  assert.equal(requestCount, 2)
+})
+
+test('a pending profile cannot replace a newer logged-in account', async () => {
+  window.sessionStorage.setItem('nest-admin:token', makeToken())
+  const auth = useAuthStore()
+  let complete
+  let markSent
+  const sent = new Promise((resolve) => (markSent = resolve))
+  request.defaults.adapter = (config) =>
+    new Promise((resolve) => {
+      complete = () => resolve(response(config, { data: admin }))
+      markSent(config)
+    })
+  const pending = auth.ensureProfile()
+  const config = await sent
+  auth.setSession(makeToken(120), user)
+  assert.equal(config.signal.aborted, true)
+  complete()
+  assert.equal(await pending, null)
+  assert.deepEqual(auth.user, user)
+  assert.equal(auth.profileStatus, 'ready')
+})
+
+test('a rejected restored session returns to login with the original destination', async () => {
+  window.sessionStorage.setItem('nest-admin:token', makeToken())
+  const auth = useAuthStore()
+  const router = createAppRouter()
+  request.defaults.adapter = async (config) => {
+    throw httpError(config, { message: '登录已失效' }, 401)
+  }
+  await router.push('/system/users?from=bookmark')
+  assert.equal(router.currentRoute.value.name, 'login')
+  assert.equal(router.currentRoute.value.query.redirect, '/system/users?from=bookmark')
+  assert.equal(router.currentRoute.value.matched.length, 1)
+  assert.equal(auth.isAuthenticated, false)
+  assert.deepEqual(messages, ['登录已失效'])
+})
+
+test('an unknown route keeps its URL and shows the 404 route', async () => {
+  const router = createAppRouter()
+  await router.push('/system/missing')
+  assert.equal(router.currentRoute.value.name, 'not-found')
+  assert.equal(router.currentRoute.value.path, '/system/missing')
+  assert.equal(document.title, '页面不存在 · Nest Admin')
+})
+
+test('user lookup requests one encoded username and handles 404 inline', async () => {
+  const token = makeToken()
+  useAuthStore().setSession(token, admin)
+  const controller = new AbortController()
+  const username = '测试/用户?'
+  request.defaults.adapter = async (config) => {
+    assert.equal(config.url, `/user/${encodeURIComponent(username)}`)
+    assert.equal(config.signal, controller.signal)
+    assert.equal(config.headers.get('Authorization'), `Bearer ${token}`)
+    return response(config, user)
+  }
+  assert.deepEqual(await getUserByUsername(username, controller.signal), user)
+
+  request.defaults.adapter = async (config) => {
+    throw httpError(config, { message: '用户不存在' }, 404)
+  }
+  await assert.rejects(getUserByUsername('missing'), (error) => error.response?.status === 404)
   assert.deepEqual(messages, [])
 })
 

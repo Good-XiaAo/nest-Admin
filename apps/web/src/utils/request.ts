@@ -1,6 +1,13 @@
 import axios from 'axios'
 import { useAuthStore } from '@/stores/auth'
 
+declare module 'axios' {
+  interface AxiosRequestConfig {
+    /** 页面自行展示普通请求错误；会话失效仍由全局处理。 */
+    inlineError?: boolean
+  }
+}
+
 /**
  * 统一请求实例。
  * baseURL 用相对路径 /api，开发环境由 vite 代理转发到 server（见 vite.config.ts）。
@@ -64,7 +71,13 @@ request.interceptors.response.use(
         auth.clearSession()
       }
     }
-    ElMessage.error(await getErrorMessage(error))
+    if (
+      !axios.isAxiosError(error) ||
+      !error.config?.inlineError ||
+      error.response?.status === 401
+    ) {
+      ElMessage.error(await getErrorMessage(error))
+    }
     return Promise.reject(error)
   },
 )

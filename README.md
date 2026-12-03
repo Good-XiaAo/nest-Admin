@@ -60,6 +60,13 @@ pnpm --filter @nest-admin/web build
 pnpm --filter @nest-admin/server test
 ```
 
+## Admin navigation
+
+- `/login` stays outside the admin layout. Signed-in users can open `/home` and reach `/profile` or sign out from the account menu.
+- `/system/users` is visible only to administrators and looks up one account at a time via `GET /user/:username`. It does not list, create, or edit users. The username `code` cannot be looked up because `/user/code` is the existing captcha endpoint.
+- Add pages as children of the admin layout in [the router](apps/web/src/router/index.ts). Set `meta.title` for the page title and breadcrumb, add `meta.menu` for a sidebar entry, and set `meta.roles` on a page or group to restrict access. API authorization remains on the server.
+- In production, serve `index.html` for non-API frontend routes that are not files so direct visits and refreshes work. Keep `/api/*` routed to NestJS, not to the SPA fallback.
+
 ## API and production setup
 
 The API currently exposes public registration (`POST /user`), captcha (`GET /user/code`), login (`POST /auth/login`), and authenticated profile (`GET /auth/profile`). `GET /user/:username` allows the account owner or a currently active administrator. List, update and delete user routes are removed until their behavior and permissions are implemented.

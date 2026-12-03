@@ -1,4 +1,5 @@
 import request from '@/utils/request'
+import type { AuthUser } from './auth'
 
 /**
  * 获取图形验证码
@@ -10,3 +11,9 @@ export const getCaptcha = async (signal?: AbortSignal): Promise<Blob> => {
   }
   return data
 }
+
+/** 按完整用户名查询一个账号，不读取用户列表。 */
+export const getUserByUsername = (username: string, signal?: AbortSignal) =>
+  request
+    .get<AuthUser>(`/user/${encodeURIComponent(username)}`, { signal, inlineError: true })
+    .then(({ data }) => data)
